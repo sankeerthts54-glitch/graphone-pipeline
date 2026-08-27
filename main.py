@@ -1,0 +1,362 @@
+"""
+GraphOne Intelligence Pipeline - Main Orchestrator
+===================================================
+Entry point for the entire data ingestion pipeline.
+
+Usage:
+    python main.py                  # Run all phases
+    python main.py --phase papers   # Run only paper scraping
+    python main.py --phase news     # Run only news scraping
+    python main.py --phase export   # Export existing data to CSV
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import config
+from src.utils.logger import get_logger
+from src.utils.http_client import HttpClient
+from src.storage.database import Database
+from src.scrapers.startup_scraper import StartupScraper
+from src.scrapers.product_scraper import ProductScraper
+from src.scrapers.paper_scraper import PaperScraper
+from src.scrapers.news_scraper import NewsScraper
+from src.scrapers.job_scraper import JobScraper
+from src.llm.orchestrator import LLMOrchestrator
+from src.resolver.entity_resolver import EntityResolver
+from src.storage.models import EntityMapping
+
+logger = get_logger("pipeline")
+
+
+class PipelineOrchestrator:
+    """Main orchestrator that coordinates all pipeline phases."""
+
+    def __init__(self):
+        self.db: Database | None = None
+        self.http_client: HttpClient | None = None
+        self.llm: LLMOrchestrator | None = None
+        self.resolver: EntityResolver | None = None
+        self.start_time: float = 0
+
+    async def initialize(self):
+        logger.info("=" * 60)
+        logger.info("GraphOne Intelligence Pipeline -- Starting")
+        logger.info("=" * 60)
+        self.start_time = time.time()
+
+        self.db = Database()
+        await self.db.connect()
+        await self.db.initialize()
+        logger.info("Database initialized")
+
+        self.http_client = HttpClient()
+        await self.http_client.connect()
+        logger.info("HTTP client ready (max concurrent: %d)", config.MAX_CONCURRENT_REQUESTS)
+
+        self.llm = LLMOrchestrator(self.http_client)
+        logger.info("LLM orchestrator ready (fallback chain configured)")
+
+        self.resolver = EntityResolver()
+        logger.info("Entity resolver ready (%d seed entities loaded)", len(self.resolver._startup_map))
+
+    async def shutdown(self):
+        if self.http_client:
+            await self.http_client.close()
+        if self.db:
+            await self.db.close()
+        elapsed = time.time() - self.start_time
+        logger.info("Pipeline completed in %.1f seconds", elapsed)
+
+    # ── Phase I: Bulk Data Acquisition ──────────────────────────────
+
+    async def phase_startups(self):
+        logger.info("[Phase I] Scraping startups...")
+        scraper = StartupScraper(self.http_client, self.db)
+        startups = await scraper.scrape()
+
+        for startup in startups:
+            raw_name = startup.entityName
+            canonical, confidence, method = self.resolver.resolve(raw_name, "STARTUP")
+            startup.entityName = canonical
+
+            mapping = EntityMapping(
+                raw_name=raw_name,
+                canonical_name=canonical,
+                confidence=confidence,
+                method=method,
+                entity_type="STARTUP",
+            )
+            await self.db.insert_entity_mapping(mapping)
+            await self.db.insert_startup(startup)
+
+        logger.info("[Phase I] Startups complete: %d records", len(startups))
+        return startups
+
+    async def phase_products(self):
+        logger.info("[Phase I] Scraping products...")
+        scraper = ProductScraper(self.http_client, self.db)
+        products = await scraper.scrape()
+
+        for product in products:
+            raw_name = product.startupName
+            canonical, confidence, method = self.resolver.resolve(raw_name, "STARTUP")
+            product.startupName = canonical
+
+            mapping = EntityMapping(
+                raw_name=raw_name,
+                canonical_name=canonical,
+                confidence=confidence,
+                method=method,
+                entity_type="PRODUCT_COMPANY",
+            )
+            await self.db.insert_entity_mapping(mapping)
+            await self.db.insert_product(product)
+
+        logger.info("[Phase I] Products complete: %d records", len(products))
+        return products
+
+    async def phase_papers(self):
+        logger.info("[Phase I] Scraping research papers...")
+        scraper = PaperScraper(self.http_client, self.db)
+        papers = await scraper.scrape()
+
+        for paper in papers:
+            await self.db.insert_paper(paper)
+
+        logger.info(
+            "[Phase I] Papers complete: %d records (%d with GitHub repos)",
+            len(papers),
+            sum(1 for p in papers if p.github_url),
+        )
+        return papers
+
+    # ── Phase II: Signal Ingestion ──────────────────────────────────
+
+    async def phase_news(self):
+        logger.info("[Phase II] Scraping AI news (24h freshness)...")
+        scraper = NewsScraper(self.http_client, self.db)
+        news = await scraper.scrape()
+
+        for article in news:
+            await self.db.insert_news(article)
+
+        logger.info("[Phase II] News complete: %d fresh articles", len(news))
+        return news
+
+    async def phase_jobs(self):
+        logger.info("[Phase II] Scraping AI jobs (24h freshness)...")
+        scraper = JobScraper(self.http_client, self.db)
+        jobs = await scraper.scrape()
+
+        for job in jobs:
+            raw_name = job.company
+            canonical, confidence, method = self.resolver.resolve(raw_name, "STARTUP")
+            job.company = canonical
+
+            mapping = EntityMapping(
+                raw_name=raw_name,
+                canonical_name=canonical,
+                confidence=confidence,
+                method=method,
+                entity_type="JOB_COMPANY",
+            )
+            await self.db.insert_entity_mapping(mapping)
+            await self.db.insert_job(job)
+
+        logger.info("[Phase II] Jobs complete: %d fresh jobs", len(jobs))
+        return jobs
+
+    # ── Phase III: LLM Enrichment ───────────────────────────────────
+
+    async def phase_llm_enrichment(self):
+        has_keys = any([config.GEMINI_API_KEY, config.GROQ_API_KEY, config.DEEPSEEK_API_KEY])
+        if not has_keys:
+            logger.warning(
+                "[Phase III] No LLM API keys configured. Skipping enrichment. "
+                "Set GEMINI_API_KEY, GROQ_API_KEY, or DEEPSEEK_API_KEY in .env"
+            )
+            return
+        logger.info("[Phase III] LLM enrichment available. Scrapers already extract structured data.")
+
+    # ── Phase IV: Entity Resolution Summary ─────────────────────────
+
+    async def phase_resolution_summary(self):
+        logger.info("[Phase IV] Entity Resolution Summary")
+        mappings = await self.db.get_all_mappings()
+        total = len(mappings)
+        if total == 0:
+            logger.info("[Phase IV] No entity mappings recorded yet.")
+            return
+
+        exact = sum(1 for m in mappings if m.get("method") == "exact_alias")
+        normalized = sum(1 for m in mappings if m.get("method") == "normalized_exact")
+        fuzzy = sum(1 for m in mappings if m.get("method") == "fuzzy")
+        unresolved = sum(1 for m in mappings if m.get("method") == "unresolved")
+
+        logger.info("  Total mappings: %d", total)
+        logger.info("  Exact alias: %d (%.1f%%)", exact, exact / total * 100)
+        logger.info("  Normalized: %d (%.1f%%)", normalized, normalized / total * 100)
+        logger.info("  Fuzzy: %d (%.1f%%)", fuzzy, fuzzy / total * 100)
+        logger.info("  Unresolved: %d (%.1f%%)", unresolved, unresolved / total * 100)
+
+    # ── Phase V: Export ─────────────────────────────────────────────
+
+    async def phase_export(self):
+        logger.info("[Phase V] Exporting data to CSV...")
+        config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        await self.db.export_to_csv(config.OUTPUT_DIR)
+
+        counts = await self.db.get_counts()
+        logger.info("=" * 60)
+        logger.info("EXPORT SUMMARY")
+        logger.info("=" * 60)
+        logger.info("  Startups:        %d records", counts.get("startups", 0))
+        logger.info("  Products:        %d records", counts.get("products", 0))
+        logger.info("  Papers:          %d records", counts.get("papers", 0))
+        logger.info("  Jobs:            %d records", counts.get("jobs", 0))
+        logger.info("  News:            %d records", counts.get("news", 0))
+        logger.info("  Entity Mappings: %d records", counts.get("entity_mappings", 0))
+        logger.info("  Output dir: %s", config.OUTPUT_DIR)
+        logger.info("=" * 60)
+
+        if counts.get("startups", 0) < config.MIN_STARTUPS:
+            logger.warning("Startups below target: %d / %d", counts.get("startups", 0), config.MIN_STARTUPS)
+        if counts.get("products", 0) < config.MIN_PRODUCTS:
+            logger.warning("Products below target: %d / %d", counts.get("products", 0), config.MIN_PRODUCTS)
+        if counts.get("papers", 0) < config.MIN_PAPERS:
+            logger.warning("Papers below target: %d / %d", counts.get("papers", 0), config.MIN_PAPERS)
+
+    # ── Full Pipeline ───────────────────────────────────────────────
+
+    async def run_all(self):
+        try:
+            await self.initialize()
+
+            logger.info("=" * 60)
+            logger.info("PHASE I: Massive One-Time Data Acquisition")
+            logger.info("=" * 60)
+
+            results = await asyncio.gather(
+                self.phase_startups(),
+                self.phase_products(),
+                self.phase_papers(),
+                return_exceptions=True,
+            )
+            for i, result in enumerate(results):
+                if isinstance(result, Exception):
+                    names = ["Startups", "Products", "Papers"]
+                    logger.error("Phase I (%s) failed: %s", names[i], result, exc_info=True)
+
+            logger.info("=" * 60)
+            logger.info("PHASE II: High-Fidelity Signal Ingestion (24h fresh)")
+            logger.info("=" * 60)
+
+            results = await asyncio.gather(
+                self.phase_news(),
+                self.phase_jobs(),
+                return_exceptions=True,
+            )
+            for i, result in enumerate(results):
+                if isinstance(result, Exception):
+                    names = ["News", "Jobs"]
+                    logger.error("Phase II (%s) failed: %s", names[i], result, exc_info=True)
+
+            logger.info("=" * 60)
+            logger.info("PHASE III: LLM Extraction Engine")
+            logger.info("=" * 60)
+            await self.phase_llm_enrichment()
+
+            logger.info("=" * 60)
+            logger.info("PHASE IV: Entity Resolution")
+            logger.info("=" * 60)
+            await self.phase_resolution_summary()
+
+            logger.info("=" * 60)
+            logger.info("PHASE V: Export")
+            logger.info("=" * 60)
+            await self.phase_export()
+
+        except Exception as e:
+            logger.error("Pipeline failed: %s", e, exc_info=True)
+            raise
+        finally:
+            await self.shutdown()
+
+    async def run_phase(self, phase: str):
+        try:
+            await self.initialize()
+
+            phase_map = {
+                "startups": self.phase_startups,
+                "products": self.phase_products,
+                "papers": self.phase_papers,
+                "news": self.phase_news,
+                "jobs": self.phase_jobs,
+                "resolve": self.phase_resolution_summary,
+                "llm": self.phase_llm_enrichment,
+                "export": self.phase_export,
+            }
+
+            if phase not in phase_map:
+                logger.error("Unknown phase: %s. Available: %s", phase, list(phase_map.keys()))
+                return
+
+            logger.info("Running single phase: %s", phase)
+            await phase_map[phase]()
+
+            if phase != "export":
+                await self.phase_export()
+        except Exception as e:
+            logger.error("Phase '%s' failed: %s", phase, e, exc_info=True)
+            raise
+        finally:
+            await self.shutdown()
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="GraphOne Intelligence Pipeline",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python main.py                  Run the complete pipeline
+  python main.py --phase papers   Scrape only research papers
+  python main.py --phase news     Scrape only fresh AI news
+  python main.py --phase export   Export existing data to CSV
+        """,
+    )
+    parser.add_argument(
+        "--phase",
+        choices=["all", "startups", "products", "papers", "news", "jobs", "resolve", "llm", "export"],
+        default="all",
+        help="Which pipeline phase to run (default: all)",
+    )
+    return parser.parse_args()
+
+
+async def main():
+    args = parse_args()
+    pipeline = PipelineOrchestrator()
+    if args.phase == "all":
+        await pipeline.run_all()
+    else:
+        await pipeline.run_phase(args.phase)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nPipeline interrupted by user.")
+        sys.exit(1)
+    except Exception as e:
+        print(f"\nPipeline failed: {e}")
+        sys.exit(1)

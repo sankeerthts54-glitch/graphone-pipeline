@@ -1,0 +1,9 @@
+# Files to never commit
+.env
+data/
+*.db
+*.log
+__pycache__/
+.pytest_cache/
+*.pyc
+output/*.csv
