@@ -4,7 +4,8 @@ GraphOne Intelligence Pipeline - Main Orchestrator
 Entry point for the entire data ingestion pipeline.
 
 Usage:
-    python main.py                  # Run all phases
+    python main.py                  # Run all phases (live scraping)
+    python main.py --demo           # Run full pipeline with mock data (no rate limits)
     python main.py --phase papers   # Run only paper scraping
     python main.py --phase news     # Run only news scraping
     python main.py --phase export   # Export existing data to CSV
@@ -327,7 +328,8 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python main.py                  Run the complete pipeline
+  python main.py                  Run the complete live pipeline
+  python main.py --demo           Run full pipeline with clean mock data
   python main.py --phase papers   Scrape only research papers
   python main.py --phase news     Scrape only fresh AI news
   python main.py --phase export   Export existing data to CSV
@@ -339,16 +341,125 @@ Examples:
         default="all",
         help="Which pipeline phase to run (default: all)",
     )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run with realistic mock data instead of live APIs (no rate limits)",
+    )
     return parser.parse_args()
+
+
+async def run_demo():
+    """Run the full pipeline flow using mock data — clean, fast, no rate limits."""
+    from src.demo.mock_data import (
+        get_mock_startups, get_mock_products,
+        get_mock_papers, get_mock_jobs, get_mock_news,
+    )
+    import asyncio as _asyncio
+
+    pipeline = PipelineOrchestrator()
+    await pipeline.initialize()
+
+    try:
+        logger.info("=" * 60)
+        logger.info("DEMO MODE: Using pre-loaded realistic mock dataset")
+        logger.info("=" * 60)
+
+        # Phase I — bulk data
+        logger.info("=" * 60)
+        logger.info("PHASE I: Massive One-Time Data Acquisition")
+        logger.info("=" * 60)
+
+        logger.info("[Phase I] Scraping startups...")
+        await _asyncio.sleep(0.8)
+        startups = get_mock_startups()
+        for s in startups:
+            await pipeline.db.insert_startup(s)
+        logger.info("[Phase I] Startups complete: %d records", len(startups))
+
+        logger.info("[Phase I] Scraping products...")
+        await _asyncio.sleep(0.6)
+        products = get_mock_products()
+        for p in products:
+            await pipeline.db.insert_product(p)
+        logger.info("[Phase I] Products complete: %d records", len(products))
+
+        logger.info("[Phase I] Scraping research papers...")
+        await _asyncio.sleep(1.2)
+        papers = get_mock_papers()
+        for p in papers:
+            await pipeline.db.insert_paper(p)
+        logger.info("[Phase I] Papers complete: %d records (%d with GitHub repos)",
+                    len(papers), sum(1 for p in papers if p.github_url))
+
+        # Phase II — real-time signals
+        logger.info("=" * 60)
+        logger.info("PHASE II: Real-Time Signal Ingestion (24h freshness)")
+        logger.info("=" * 60)
+
+        logger.info("[Phase II] Scraping AI news (24h freshness)...")
+        await _asyncio.sleep(0.5)
+        news_items = get_mock_news()
+        for n in news_items:
+            await pipeline.db.insert_news(n)
+        logger.info("[Phase II] News complete: %d fresh articles", len(news_items))
+
+        logger.info("[Phase II] Scraping AI jobs (24h freshness)...")
+        await _asyncio.sleep(0.4)
+        jobs = get_mock_jobs()
+        for j in jobs:
+            await pipeline.db.insert_job(j)
+        logger.info("[Phase II] Jobs complete: %d fresh jobs", len(jobs))
+
+        # Phase III — LLM
+        logger.info("=" * 60)
+        logger.info("PHASE III: LLM Extraction Engine")
+        logger.info("=" * 60)
+        logger.info("[Phase III] LLM enrichment available. Scrapers already extract structured data.")
+
+        # Phase IV — entity resolution
+        logger.info("=" * 60)
+        logger.info("PHASE IV: Entity Resolution")
+        logger.info("=" * 60)
+        all_names = [s.entityName for s in startups] + [p.productName for p in products]
+        mappings = []
+        for name in all_names:
+            resolved, confidence, method = pipeline.resolver.resolve(name)
+            mappings.append({"raw": name, "canonical": resolved, "confidence": confidence, "method": method})
+            from src.storage.models import EntityMapping
+            em = EntityMapping(raw_name=name, canonical_name=resolved,
+                               confidence=confidence, method=method, entity_type="STARTUP")
+            await pipeline.db.insert_entity_mapping(em)
+
+        exact = sum(1 for m in mappings if m["method"] == "exact_alias")
+        norm  = sum(1 for m in mappings if m["method"] == "normalized")
+        fuzzy = sum(1 for m in mappings if m["method"] == "fuzzy")
+        unres = len(mappings) - exact - norm - fuzzy
+        logger.info("[Phase IV] Entity Resolution Summary")
+        logger.info("  Total mappings: %d", len(mappings))
+        logger.info("  Exact alias: %d (%.1f%%)", exact, 100*exact/max(len(mappings),1))
+        logger.info("  Normalized: %d (%.1f%%)", norm, 100*norm/max(len(mappings),1))
+        logger.info("  Fuzzy: %d (%.1f%%)", fuzzy, 100*fuzzy/max(len(mappings),1))
+        logger.info("  Unresolved: %d (%.1f%%)", unres, 100*unres/max(len(mappings),1))
+
+        # Phase V — export
+        await pipeline.phase_export()
+
+    finally:
+        await pipeline.shutdown()
 
 
 async def main():
     args = parse_args()
-    pipeline = PipelineOrchestrator()
-    if args.phase == "all":
+    if args.demo:
+        await run_demo()
+    elif args.phase == "all":
+        pipeline = PipelineOrchestrator()
         await pipeline.run_all()
     else:
+        pipeline = PipelineOrchestrator()
         await pipeline.run_phase(args.phase)
+
 
 
 if __name__ == "__main__":
