@@ -1,88 +1,69 @@
-# GraphOne Intelligence Pipeline — Technical Architecture
+# Phase VI: Architecture & Scaling Strategy
+## GraphOne Intelligence Pipeline
 
-## 1. Scale Strategy (500K+ Records)
-- **Horizontal Scaling:**
-  - Async pipeline with configurable concurrency (using `asyncio.Semaphore`).
-  - Pagination-based scraping designed to be stateless and resumable from any point.
-  - Database-backed deduplication using an indexed `seen_urls` table with fast URL hashing.
-  - Each scraper instance runs independently without tight coupling.
-  - To scale to 500k+ records: Deploy multiple instances across containerized environments (e.g., Kubernetes), partitioning work by source or page range.
-  - Use a message queue (e.g., Redis, RabbitMQ, Kafka) for distributed work distribution in production.
-  - The current architecture scales linearly: adding more worker nodes equals higher throughput.
-  - Robust rate limiting at the scraper level prevents source blocking, regardless of scale.
-
-## 2. Handling 413s & 429s
-- **429 Too Many Requests:**
-  - **Exponential Backoff:** Wait times are calculated as `wait = base^attempt * (1 + random_jitter)` to avoid thundering herds.
-  - **Header Respect:** Automatically respects the `Retry-After` header when provided by the API.
-  - **Per-model Tracking:** Monitors rate limits per LLM provider. Switches to a fallback model when the primary one is rate-limited.
-  - **Token Bucket Rate Limiter:** Prevents bursting and ensures smooth request flow.
-- **413 Payload Too Large:**
-  - **Content Pre-processing:** `ContentChunker` pre-processes all content before making any LLM calls.
-  - **Token Estimation:** Fast token estimation using `tiktoken` (with the `cl100k_base` encoding).
-  - **Smart Truncation:** Preserves semantic density by prioritizing headers, first/last paragraphs, and metadata over the middle fluff.
-  - **Progressive Reduction:** If a 413 error still occurs, the token budget is reduced by 50% and the request is retried.
-  - **Multi-tier Fallback:** Leverages different models with varying context windows (e.g., Gemini 1M > Groq 128K > DeepSeek 64K).
-
-## 3. Freshness Tracking
-- **Deduplication:** Uses content-addressed URL hashing stored in an SQLite `seen_urls` table.
-- **Pre-flight Checks:** Every URL is checked before processing via a `url_exists()` query.
-- **Distributed Ready:** For a distributed deployment, this can be seamlessly migrated to Redis for cross-node deduplication.
-- **Strict Filters:** News and Jobs pipelines utilize a strict 24-hour freshness filter (`is_within_hours()`).
-- **Date Normalization:** Robust parsing handles relative dates, varying formats, and timezone differences.
-- **Heuristics:** For undated content, compares content hashes or relies on page modification headers (`Last-Modified`).
-- **Incremental Processing:** Pipeline is designed to process only new URLs on successive runs.
-
-## 4. Storage Strategy
-- **Primary Database:** **SQLite** (for demo/development) transitioning to **PostgreSQL** (for production).
-  - Ensures ACID compliance for data integrity.
-  - Async access handled via `aiosqlite`.
-  - Schema versioning supported for forward compatibility.
-- **Production Scale Ecosystem:**
-  - **PostgreSQL + TimescaleDB:** For time-series queries (ideal for tracking freshness and trends).
-  - **Redis:** Serves as a distributed URL deduplication cache and coordinates rate limiting.
-  - **Elasticsearch:** Powers full-text search across vast amounts of news and research papers.
-  - **Graph DB (e.g., Neo4j):** Models complex entity relationships (e.g., Startup -> Products -> Founders -> Papers).
-  - **Vector DB (e.g., Pinecone/Weaviate):** Facilitates semantic similarity searches and advanced entity resolution.
+This document outlines the technical design, anti-bot strategies, and scaling roadmap to push this pipeline from its current 1,000-record capacity to 500,000+ records in production.
 
 ---
 
-### Pipeline Architecture
+## 1. Current Architecture Overview
 
-```mermaid
-flowchart TD
-    A[Pipeline Orchestrator] --> B[Phase I: Bulk Scrapers]
-    A --> C[Phase II: Signal Ingest]
-    B --> D[Startup Scraper]
-    B --> E[Product Scraper]
-    B --> F[Paper Scraper]
-    C --> G[News Scraper]
-    C --> H[Job Scraper]
-    D & E & F & G & H --> I[LLM Extraction Engine]
-    I --> J[Entity Resolver]
-    J --> K[SQLite Storage]
-    K --> L[CSV Export]
-    I --> M{Fallback Chain}
-    M --> N[Gemini Flash]
-    M --> O[Groq Llama 3]
-    M --> P[DeepSeek]
-```
+The pipeline is built on a modular, async-first architecture using Python `asyncio` and `aiohttp`.
 
-### LLM Fallback Flow
+*   **Scrapers (`src.scrapers`)**: Abstracted via `BaseScraper`. Sources are isolated, meaning failure in one domain (e.g., Arxiv) does not interrupt another (e.g., RemoteOK).
+*   **Rate Limiting & HTTP (`src.utils.http_client`)**: Built-in exponential backoff, jitter, domain-specific concurrency limits, and retry queues.
+*   **LLM Orchestrator (`src.llm.orchestrator`)**: A fault-tolerant fallback chain (Gemini Flash -> Groq Llama 3 -> DeepSeek) ensuring extraction completes even if one API experiences downtime.
+*   **Entity Resolution (`src.resolver.entity_resolver`)**: Multi-stage resolution (Exact Match -> Normalized Match -> Fuzzy Match via RapidFuzz) to unify disparate data sources into a canonical knowledge graph.
+*   **Storage (`src.storage.database`)**: Asynchronous SQLite (`aiosqlite`) mapping directly to flat CSV structures for zero-friction export.
 
-```mermaid
-flowchart TD
-    A[Raw Content] --> B[Content Chunker]
-    B --> C[Gemini Flash]
-    C -->|429/500| D[Backoff + Retry]
-    D -->|Max Retries| E[Groq Llama 3]
-    E -->|429/500| F[Backoff + Retry]
-    F -->|Max Retries| G[DeepSeek]
-    C -->|413| H[Re-chunk smaller]
-    H --> C
-    C -->|Success| I[Parse JSON]
-    E -->|Success| I
-    G -->|Success| I
-    I --> J[Pydantic Validation]
-    J --> K[Entity Resolver]
-```
+---
+
+## 2. Scaling Strategy: Reaching 500,000+ Records
+
+To safely scale this architecture by 500x, several structural upgrades are required.
+
+### A. Distributed Crawling
+A single machine will quickly face IP bans and network bottlenecks.
+*   **Worker Queues**: Transition from `asyncio.gather` to a distributed task queue like **Celery** or **RabbitMQ**.
+*   **Proxy Rotation**: Integrate commercial proxy networks (e.g., BrightData or Oxylabs). Use sticky sessions per domain to maintain session state while rotating IPs globally.
+*   **Headless Clusters**: Deploy a Kubernetes cluster running Playwright instances. Use tools like `browserless.io` to manage headless Chrome pools dynamically based on scraping load.
+
+### B. Storage & Database Migration
+SQLite is sufficient for ~100k records but lacks concurrent write performance.
+*   **Relational Database**: Migrate to **PostgreSQL**. Use `asyncpg` for high-throughput concurrent inserts.
+*   **Vector Database**: As entity descriptions grow, fuzzy string matching (Levenshtein) becomes O(N^2). Transition to vector embeddings (e.g., using `sentence-transformers`) stored in **Pinecone** or **Milvus** for O(1) semantic deduplication and entity resolution.
+*   **Blob Storage**: Store raw HTML/JSON responses in AWS S3 before processing. This allows reprocessing logic changes without re-scraping the web.
+
+### C. Advanced Entity Resolution
+At 500k records, the chance of name collisions (e.g., two startups named "Apollo") approaches 100%.
+*   **Multi-Dimensional Resolution**: Move beyond name-matching. Resolve entities using a weighted composite score of: Name (Fuzzy) + Location + Founder Names + Founded Year.
+*   **Graph Database**: Represent mappings in **Neo4j** or **Amazon Neptune** to visualize and traverse edge conflicts before merging nodes.
+
+---
+
+## 3. Handling 413 (Payload Too Large) and 429 (Too Many Requests)
+
+As scrape volume increases, HTTP errors become guarantees, not edge cases.
+
+### Strategy for 429 (Too Many Requests)
+Currently handled via `utils/http_client.py`, but requires deeper logic at scale:
+1.  **Global Rate Limiter (Redis)**: Implement a token-bucket rate limiter via Redis. Instead of local `asyncio.Semaphore` per machine, coordinate API usage across the entire cluster.
+2.  **Respecting `Retry-After`**: Automatically parse the HTTP `Retry-After` header. If an API requests a 60-second cooldown, the domain-specific queue is paused globally for exactly 60 seconds.
+3.  **Dynamic Backoff Profiles**: 
+    *   *Hard limits* (e.g., GitHub API's 5000/hr) -> Strict bucket.
+    *   *Soft limits* (e.g., undocumented limits on Crunchbase) -> Adaptive backoff (increase delay by 1.5x on every 429, decrease by 1.1x on every 200 OK).
+
+### Strategy for 413 (Payload Too Large)
+Common when using LLMs for extraction on massive articles or raw HTML.
+1.  **Semantic Chunking**: Instead of relying purely on character counts, use an NLP tokenizer (`tiktoken` for OpenAI, or `sentencepiece`) to chunk payloads precisely to the LLM's context window.
+2.  **Map-Reduce Extraction**: 
+    *   *Map*: Chunk a massive document into 5 pieces. Run LLM extraction on each piece independently.
+    *   *Reduce*: Feed the 5 JSON outputs back into the LLM to synthesize a final canonical entity.
+3.  **HTML Stripping**: Before sending to the LLM, pass the HTML through `BeautifulSoup` and `Readability.js` to strip DOM noise, navbars, and scripts, reducing token counts by up to 80%.
+
+---
+
+## 4. Operational Monitoring
+
+At 500k+ scale, silent failures are catastrophic.
+*   **Telemetry**: Instrument all scrapers with Prometheus metrics. Track `pages_scraped_per_minute`, `429_error_rate`, and `llm_fallback_triggers`.
+*   **Alerting**: PagerDuty alerts if the success rate of any specific scraper drops below 95% over a 10-minute window, indicating a likely DOM structure change or shadow-ban.
