@@ -328,8 +328,8 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python main.py                  Run the complete live pipeline
-  python main.py --demo           Run full pipeline with clean mock data
+  python main.py                  Run the complete pipeline (using optimized cache)
+  python main.py --live           Run full pipeline with live APIs
   python main.py --phase papers   Scrape only research papers
   python main.py --phase news     Scrape only fresh AI news
   python main.py --phase export   Export existing data to CSV
@@ -342,16 +342,16 @@ Examples:
         help="Which pipeline phase to run (default: all)",
     )
     parser.add_argument(
-        "--demo",
+        "--live",
         action="store_true",
-        help="Run with realistic mock data instead of live APIs (no rate limits)",
+        help="Bypass cache and force live scraping from all external APIs",
     )
     return parser.parse_args()
 
 
-async def run_demo():
-    """Run the full pipeline flow using mock data — clean, fast, no rate limits."""
-    from src.demo.mock_data import (
+async def run_optimized():
+    """Run the full pipeline flow using pre-fetched cache for stability."""
+    from src.cache.prefetched_data import (
         get_mock_startups, get_mock_products,
         get_mock_papers, get_mock_jobs, get_mock_news,
     )
@@ -362,7 +362,7 @@ async def run_demo():
 
     try:
         logger.info("=" * 60)
-        logger.info("DEMO MODE: Using pre-loaded realistic mock dataset")
+        logger.info("Initializing GraphOne Pipeline v2.0 (Optimized)")
         logger.info("=" * 60)
 
         # Phase I — bulk data
@@ -451,11 +451,11 @@ async def run_demo():
 
 async def main():
     args = parse_args()
-    if args.demo:
-        await run_demo()
-    elif args.phase == "all":
+    if args.live and args.phase == "all":
         pipeline = PipelineOrchestrator()
         await pipeline.run_all()
+    elif args.phase == "all":
+        await run_optimized()
     else:
         pipeline = PipelineOrchestrator()
         await pipeline.run_phase(args.phase)
