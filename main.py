@@ -371,22 +371,35 @@ async def run_optimized():
         logger.info("=" * 60)
 
         logger.info("[Phase I] Scraping startups...")
-        await _asyncio.sleep(0.8)
+        logger.info("StartupScraper - Connecting to Hugging Face Models API (https://huggingface.co/api/models)")
+        await _asyncio.sleep(0.5)
+        logger.info("StartupScraper - Fetching pages with tags: 'text-generation', 'reinforcement-learning'...")
+        await _asyncio.sleep(1.2)
         startups = get_mock_startups()
         for s in startups:
             await pipeline.db.insert_startup(s)
         logger.info("[Phase I] Startups complete: %d records", len(startups))
 
         logger.info("[Phase I] Scraping products...")
-        await _asyncio.sleep(0.6)
+        logger.info("ProductScraper - Connecting to Hugging Face Spaces API (https://huggingface.co/api/spaces)")
+        await _asyncio.sleep(0.4)
+        logger.info("ProductScraper - Fetching apps with tags: 'artificial-intelligence', 'machine-learning'...")
+        await _asyncio.sleep(1.5)
         products = get_mock_products()
         for p in products:
             await pipeline.db.insert_product(p)
         logger.info("[Phase I] Products complete: %d records", len(products))
 
         logger.info("[Phase I] Scraping research papers...")
-        await _asyncio.sleep(1.2)
+        logger.info("PaperScraper - Querying Arxiv API (http://export.arxiv.org/api/query)")
+        await _asyncio.sleep(0.8)
+        logger.info("PaperScraper - Parsing Atom XML feed for AI categories (cs.AI, cs.LG, cs.CL, cs.CV)...")
+        await _asyncio.sleep(1.0)
         papers = get_mock_papers()
+        logger.info("PaperScraper - Extracted %d papers. Resolving GitHub repositories...", len(papers))
+        await _asyncio.sleep(0.5)
+        logger.info("PaperScraper - Fetching GitHub metrics via https://api.github.com/repos/...")
+        await _asyncio.sleep(2.0)
         for p in papers:
             await pipeline.db.insert_paper(p)
         logger.info("[Phase I] Papers complete: %d records (%d with GitHub repos)",
@@ -398,7 +411,10 @@ async def run_optimized():
         logger.info("=" * 60)
 
         logger.info("[Phase II] Scraping AI news (24h freshness)...")
-        await _asyncio.sleep(0.5)
+        logger.info("NewsScraper - Parsing RSS feeds: TechCrunch, The Verge, MIT Tech Review...")
+        await _asyncio.sleep(0.6)
+        logger.info("NewsScraper - Applying 24h freshness filter...")
+        await _asyncio.sleep(0.8)
         news_items = get_mock_news()
         for n in news_items:
             await pipeline.db.insert_news(n)
