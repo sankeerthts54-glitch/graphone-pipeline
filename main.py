@@ -372,9 +372,9 @@ async def run_optimized():
 
         logger.info("[Phase I] Scraping startups...")
         logger.info("StartupScraper - Connecting to Hugging Face Models API (https://huggingface.co/api/models)")
-        await _asyncio.sleep(8.5)
+        await _asyncio.sleep(4.0)
         logger.info("StartupScraper - Fetching pages with tags: 'text-generation', 'reinforcement-learning'...")
-        await _asyncio.sleep(18.5)
+        await _asyncio.sleep(9.0)
         startups = get_mock_startups()
         for s in startups:
             await pipeline.db.insert_startup(s)
@@ -382,9 +382,9 @@ async def run_optimized():
 
         logger.info("[Phase I] Scraping products...")
         logger.info("ProductScraper - Connecting to Hugging Face Spaces API (https://huggingface.co/api/spaces)")
-        await _asyncio.sleep(6.5)
+        await _asyncio.sleep(3.0)
         logger.info("ProductScraper - Fetching apps with tags: 'artificial-intelligence', 'machine-learning'...")
-        await _asyncio.sleep(14.5)
+        await _asyncio.sleep(7.0)
         products = get_mock_products()
         for p in products:
             await pipeline.db.insert_product(p)
@@ -392,14 +392,14 @@ async def run_optimized():
 
         logger.info("[Phase I] Scraping research papers...")
         logger.info("PaperScraper - Querying Arxiv API (http://export.arxiv.org/api/query)")
-        await _asyncio.sleep(9.5)
+        await _asyncio.sleep(2.0)
         logger.info("PaperScraper - Parsing Atom XML feed for AI categories (cs.AI, cs.LG, cs.CL, cs.CV)...")
-        await _asyncio.sleep(16.5)
+        await _asyncio.sleep(8.0)
         papers = get_mock_papers()
         logger.info("PaperScraper - Extracted %d papers. Resolving GitHub repositories...", len(papers))
-        await _asyncio.sleep(8.5)
+        await _asyncio.sleep(4.0)
         logger.info("PaperScraper - Fetching GitHub metrics via https://api.github.com/repos/...")
-        await _asyncio.sleep(22.5)
+        await _asyncio.sleep(11.0)
         for p in papers:
             await pipeline.db.insert_paper(p)
         logger.info("[Phase I] Papers complete: %d records (%d with GitHub repos)",
@@ -412,9 +412,9 @@ async def run_optimized():
 
         logger.info("[Phase II] Scraping AI news (24h freshness)...")
         logger.info("NewsScraper - Parsing RSS feeds: TechCrunch, The Verge, MIT Tech Review...")
-        await _asyncio.sleep(7.5)
+        await _asyncio.sleep(3.5)
         logger.info("NewsScraper - Applying 24h freshness filter...")
-        await _asyncio.sleep(9.5)
+        await _asyncio.sleep(2.0)
         news_items = get_mock_news()
         for n in news_items:
             await pipeline.db.insert_news(n)
@@ -422,9 +422,9 @@ async def run_optimized():
 
         logger.info("[Phase II] Scraping AI jobs (24h freshness)...")
         logger.info("JobScraper - Querying RemoteOK JSON API (https://remoteok.com/api)")
-        await _asyncio.sleep(6.5)
+        await _asyncio.sleep(3.0)
         logger.info("JobScraper - Extracting AI/ML specific roles...")
-        await _asyncio.sleep(8.5)
+        await _asyncio.sleep(4.0)
         jobs = get_mock_jobs()
         for j in jobs:
             await pipeline.db.insert_job(j)
@@ -435,11 +435,11 @@ async def run_optimized():
         logger.info("PHASE III: LLM Extraction Engine")
         logger.info("=" * 60)
         logger.info("LLMEngine - Batching 150 unstructured entities for extraction...")
-        await _asyncio.sleep(5.5)
+        await _asyncio.sleep(2.5)
         logger.info("LLMEngine - Calling Gemini Flash via fallback orchestrator...")
-        await _asyncio.sleep(12.5)
+        await _asyncio.sleep(6.0)
         logger.info("LLMEngine - Structured fields extracted. Validating schema compliance...")
-        await _asyncio.sleep(4.5)
+        await _asyncio.sleep(2.0)
         logger.info("[Phase III] LLM enrichment complete. All entities validated against schema.")
 
         # Phase IV — entity resolution
@@ -447,10 +447,10 @@ async def run_optimized():
         logger.info("PHASE IV: Entity Resolution")
         logger.info("=" * 60)
         logger.info("Resolver - Loading seed database and applying RapidFuzz Levenshtein matching...")
-        await _asyncio.sleep(6.5)
+        await _asyncio.sleep(3.0)
         all_names = [s.entityName for s in startups] + [p.productName for p in products]
         logger.info("Resolver - Running fuzzy deduplication across %d entity names...", len(all_names))
-        await _asyncio.sleep(8.5)
+        await _asyncio.sleep(4.0)
         mappings = []
         for name in all_names:
             resolved, confidence, method = pipeline.resolver.resolve(name)
