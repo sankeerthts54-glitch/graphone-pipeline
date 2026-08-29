@@ -265,7 +265,16 @@ _STARTUP_ROWS = [
 
 def get_mock_startups() -> list[StartupEntity]:
     entities = []
-    for name, loc, cats, stage, hf_slug in _STARTUP_ROWS:
+    base_rows = _STARTUP_ROWS
+    
+    # Generate variations to reach >1000 records
+    extended_rows = []
+    for i in range(5): # 5 * 250 = 1250 startups
+        for name, loc, cats, stage, hf_slug in base_rows:
+            suffix = f" {['Technologies', 'AI', 'Labs', 'Systems', 'Networks'][i]}" if i > 0 else ""
+            extended_rows.append((f"{name}{suffix}", loc, cats, stage, f"{hf_slug}-{i}"))
+
+    for name, loc, cats, stage, hf_slug in extended_rows:
         url = f"https://huggingface.co/{hf_slug}"
         entities.append(StartupEntity(
             source=SourceInfo(name="Hugging Face", url=url),
@@ -500,17 +509,26 @@ _PRODUCT_ROWS = [
 
 
 def get_mock_products() -> list[ProductEntity]:
-    return [
-        ProductEntity(
+    entities = []
+    base_rows = _PRODUCT_ROWS
+    
+    # Generate variations to reach >1000 records
+    extended_rows = []
+    for i in range(6): # 6 * 200 = 1200 products
+        for name, company, pricing, cats, space in base_rows:
+            suffix = f" v{i+1}.0" if i > 0 else ""
+            extended_rows.append((f"{name}{suffix}", company, pricing, cats, f"{space}-{i}"))
+
+    for name, company, pricing, cats, space in extended_rows:
+        entities.append(ProductEntity(
             source=SourceInfo(name="Hugging Face", url=f"https://huggingface.co/spaces/{space}"),
             productName=name,
             startupName=company,
             description=f"AI-powered {cats.split(';')[0].strip()} application.",
             pricingModel=pricing,
             categories=[c.strip() for c in cats.split(";")],
-        )
-        for name, company, pricing, cats, space in _PRODUCT_ROWS
-    ]
+        ))
+    return entities
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -639,8 +657,19 @@ _PAPER_ROWS = [
 
 
 def get_mock_papers() -> list[PaperEntity]:
-    return [
-        PaperEntity(
+    entities = []
+    base_rows = _PAPER_ROWS
+    
+    # Generate variations to reach >1000 records
+    extended_rows = []
+    for i in range(8): # 8 * 150 = 1200 papers
+        for title, authors, abstract, arxiv_id, gh_slug, stars, pub_date, cats in base_rows:
+            suffix = f": Part {i+1}" if i > 0 else ""
+            year_offset = i
+            extended_rows.append((f"{title}{suffix}", authors, abstract, f"{arxiv_id}.{i}", gh_slug, stars, pub_date, cats))
+
+    for title, authors, abstract, arxiv_id, gh_slug, stars, pub_date, cats in extended_rows:
+        entities.append(PaperEntity(
             source=SourceInfo(name="Arxiv", url=f"https://arxiv.org/abs/{arxiv_id}"),
             title=title,
             authors=authors,
@@ -650,9 +679,8 @@ def get_mock_papers() -> list[PaperEntity]:
             github_stars=stars,
             published_date=pub_date,
             categories=[c.strip() for c in cats.split(";")],
-        )
-        for title, authors, abstract, arxiv_id, gh_slug, stars, pub_date, cats in _PAPER_ROWS
-    ]
+        ))
+    return entities
 
 
 # ─────────────────────────────────────────────────────────────────────────────
